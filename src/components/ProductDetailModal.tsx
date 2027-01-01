@@ -3,7 +3,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Heart,
+  MessageCircle,
   Minus,
+  Phone,
   Plus,
   ShoppingCart,
   Star,
@@ -22,6 +24,7 @@ import { ProductImage } from './ProductImage';
 interface ProductDetailModalProps {
   product: Product | null;
   lang: Language;
+  supportPhone?: string;
   isWishlisted: boolean;
   onClose: () => void;
   onToggleWishlist: (productId: string) => void;
@@ -38,6 +41,7 @@ interface GallerySlide {
 export function ProductDetailModal({
   product,
   lang,
+  supportPhone,
   isWishlisted,
   onClose,
   onToggleWishlist,
@@ -278,6 +282,27 @@ export function ProductDetailModal({
                 <span className="truncate">{t.buyNow}</span>
               </button>
             </div>
+
+            {supportPhone && (
+              <div className="mt-2.5 grid grid-cols-2 gap-2">
+                <a
+                  href={`https://wa.me/${supportPhone.replace(/\D/g, '').startsWith('88') ? supportPhone.replace(/\D/g, '') : `88${supportPhone.replace(/\D/g, '')}`}?text=${encodeURIComponent(`${title} (${formatTaka(product.price)}) x${qty}`)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-[#F0FDF4] border border-[#BBF7D0] text-[#15803D] text-xs font-semibold hover:bg-[#DCFCE7] transition-colors"
+                >
+                  <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{t.orderOnWhatsapp}</span>
+                </a>
+                <a
+                  href={`tel:${supportPhone.replace(/\D/g, '')}`}
+                  className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-[#F8FAFC] border border-[#E4EAF2] text-[#334155] text-xs font-semibold hover:bg-[#EEF2F7] transition-colors"
+                >
+                  <Phone className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{t.callToOrder}</span>
+                </a>
+              </div>
+            )}
           </div>
         </div>
       </div>

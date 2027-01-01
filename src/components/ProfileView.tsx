@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   Bell,
+  Check,
   ChevronRight,
+  Copy,
   Globe,
   Headphones,
   LogOut,
@@ -22,6 +25,7 @@ import {
   LIMITS,
   formatTaka,
   generateId,
+  normalizeBdPhone,
   type DeliveryZone,
   type Language,
   type Order,
@@ -33,6 +37,7 @@ import { BrandMark } from './BrandMark';
 interface ProfileViewProps {
   user: User | null;
   isAdmin: boolean;
+  authErrorCode: string | null;
   orders: Order[];
   wishlistCount: number;
   addresses: SavedAddress[];
@@ -51,6 +56,7 @@ interface ProfileViewProps {
 export function ProfileView({
   user,
   isAdmin,
+  authErrorCode,
   orders,
   wishlistCount,
   addresses,
@@ -67,6 +73,7 @@ export function ProfileView({
 }: ProfileViewProps) {
   const t = copy[lang];
   const [section, setSection] = useState<'menu' | 'orders' | 'addresses' | 'support'>(initialSection);
+  const [copiedDomain, setCopiedDomain] = useState(false);
 
   useEffect(() => {
     setSection(initialSection);
@@ -105,7 +112,7 @@ export function ProfileView({
     e.preventDefault();
     if (!user) return;
     setAddrError('');
-    const cleanPhone = phone.replace(/\s+/g, '').slice(0, LIMITS.phoneMax);
+    const cleanPhone = normalizeBdPhone(phone);
     if (!addrLabel.trim() || !recipientName.trim() || !city.trim() || street.trim().length < 3) {
       setAddrError(t.errRequiredFields);
       return;
@@ -214,7 +221,7 @@ export function ProfileView({
                   <div className="text-sm font-bold text-[#0B5ED7] tabular-nums">
                     {t.total}: {formatTaka(order.totalAmount)}
                   </div>
-                  {order.status === 'pending' && (
+                  {user && order.status === 'pending' && (
                     <button
                       type="button"
                       onClick={() => handleCancelOrder(order)}
@@ -489,15 +496,61 @@ export function ProfileView({
             </div>
           </div>
         ) : (
-          <button
-            type="button"
-            onClick={() => onSignIn()}
-            className="mt-5 w-full py-3 px-4 rounded-xl bg-white text-[#0B5ED7] text-sm font-bold hover:bg-[#EEF4FF] transition-colors"
-          >
-            {t.signIn}
-          </button>
+          <div className="mt-5 space-y-2.5">
+            <button
+              type="button"
+              onClick={() => onSignIn()}
+              className="w-full py-3 px-4 rounded-xl bg-white text-[#0B5ED7] text-sm font-bold hover:bg-[#EEF4FF] transition-colors"
+            >
+              {t.signIn}
+            </button>
+            <p className="text-[11px] text-white/85 text-center leading-snug">
+              {t.adminAccessNote}
+            </p>
+          </div>
         )}
       </div>
+
+      {/* Clear Auth Error Banner (e.g., unauthorized Vercel domain) */}
+      {authErrorCode && !user && (
+        <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-2xl p-4 space-y-2.5 text-sm text-[#991B1B]">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-[#DC2626]" />
+            <div className="space-y-2 min-w-0 flex-1">
+              <p className="text-xs font-medium leading-relaxed">
+                {authErrorCode === 'auth/unauthorized-domain'
+                  ? t.authErrUnauthorizedDomain
+                  : authErrorCode === 'auth/popup-blocked'
+                    ? t.authErrPopupBlocked
+                    : t.authErrGeneric}
+              </p>
+              {authErrorCode === 'auth/unauthorized-domain' && typeof window !== 'undefined' && (
+                <div className="flex items-center justify-between gap-2 bg-white border border-[#FECACA] rounded-xl px-3 py-2">
+                  <code className="text-xs font-bold text-[#0F172A] truncate">
+                    {window.location.hostname}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(window.location.hostname);
+                        setCopiedDomain(true);
+                        setTimeout(() => setCopiedDomain(false), 1800);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0F172A] text-white text-[11px] font-semibold shrink-0"
+                  >
+                    {copiedDomain ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    {copiedDomain ? t.copied : t.copyNumber}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Verified Owner Admin Dashboard Banner (matches EasyBuy dark navy card) */}
       {isAdmin && (

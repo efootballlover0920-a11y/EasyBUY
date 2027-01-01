@@ -31,10 +31,13 @@ import { copy } from './i18n';
 import {
   auth,
   checkIsAdmin,
+  consumeGoogleRedirect,
   db,
+  getAuthErrorCode,
   handleFirestoreError,
   OperationType,
   signInWithGoogle,
+  signInWithGoogleRedirect,
   signOutUser,
   testConnection,
 } from './lib/firebase';
@@ -64,6 +67,7 @@ import { ProfileView } from './components/ProfileView';
 
 const CART_STORAGE_KEY = 'easybuy_cart_v1';
 const LANG_STORAGE_KEY = 'easybuy_lang_v1';
+const GUEST_ORDERS_KEY = 'easybuy_guest_orders_v1';
 
 function CategoryIcon({ icon }: { icon: CategoryDef['icon'] }) {
   switch (icon) {
@@ -100,6 +104,7 @@ function StorefrontApp() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
   const [promoEnabled, setPromoEnabled] = useState(true);
 
   const [activeTab, setActiveTab] = useState<AppTab>('home');
@@ -113,6 +118,14 @@ function StorefrontApp() {
 
   const [wishlistIds, setWishlistIds] = useState<Set<string>>(new Set());
   const [orders, setOrders] = useState<Order[]>([]);
+  const [guestOrders, setGuestOrders] = useState<Order[]>(() => {
+    try {
+      const raw = localStorage.getItem(GUEST_ORDERS_KEY);
+      return raw ? (JSON.parse(raw) as Order[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
 
   const [cart, setCart] = useState<CartItem[]>(() => {
@@ -157,9 +170,10 @@ function StorefrontApp() {
     document.documentElement.lang = lang;
   }, [lang]);
 
-  // Test Firestore connection once on boot & sync canonical/og:url for SEO
+  // Test Firestore connection once on boot, handle Google redirect result & sync canonical/og:url for SEO
   useEffect(() => {
     testConnection();
+    consumeGoogleRedirect();
     const currentUrl = window.location.origin + window.location.pathname;
     let canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
     if (!canonical) {
@@ -347,15 +361,33 @@ function StorefrontApp() {
   };
 
   const handleSignIn = async () => {
+    setAuthErrorCode(null);
     try {
       await signInWithGoogle();
-    } catch {
-      // Popup closed or blocked
+    } catch (err) {
+      const code = getAuthErrorCode(err);
+      if (code === 'auth/popup-blocked') {
+        try {
+          await signInWithGoogleRedirect();
+          return;
+        } catch (redirErr) {
+          setAuthErrorCode(getAuthErrorCode(redirErr));
+        }
+      } else if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+        setAuthErrorCode(code);
+      }
+      setActiveTab('profile');
+      showToast(
+        code === 'auth/unauthorized-domain'
+          ? t.authErrUnauthorizedDomain.slice(0, 75)
+          : t.authErrGeneric
+      );
     }
   };
 
   const handleSignOut = async () => {
     await signOutUser();
+    setAuthErrorCode(null);
     setActiveTab('home');
   };
 
@@ -826,7 +858,8 @@ function StorefrontApp() {
           <ProfileView
             user={user}
             isAdmin={isAdmin}
-            orders={orders}
+            authErrorCode={authErrorCode}
+            orders={user ? orders : guestOrders}
             wishlistCount={wishlistProducts.length}
             addresses={addresses}
             settings={settings}
@@ -887,6 +920,7 @@ function StorefrontApp() {
       <ProductDetailModal
         product={selectedProduct}
         lang={lang}
+        supportPhone={settings.supportPhone || settings.bkashNumber}
         isWishlisted={selectedProduct ? wishlistIds.has(selectedProduct.id) : false}
         onClose={() => setSelectedProduct(null)}
         onToggleWishlist={handleToggleWishlist}
@@ -921,8 +955,19 @@ function StorefrontApp() {
         onClose={() => setCheckoutOpen(false)}
         onChangeZone={setDeliveryZone}
         onSignIn={handleSignIn}
-        onOrderSuccess={() => {
+        onOrderSuccess={(placedOrder) => {
           setCart([]);
+          if (!user) {
+            setGuestOrders((prev) => {
+              const next = [placedOrder, ...prev].slice(0, 20);
+              try {
+                localStorage.setItem(GUEST_ORDERS_KEY, JSON.stringify(next));
+              } catch {
+                // ignore
+              }
+              return next;
+            });
+          }
         }}
         onViewOrders={() => {
           setProfileInitialSection('orders');

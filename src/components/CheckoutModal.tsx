@@ -1,15 +1,25 @@
 import React, { useEffect, useState } from 'react';
-import { Check, CheckCircle2, Copy, CreditCard, ShieldCheck, Truck, X } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  CreditCard,
+  MessageCircle,
+  ShieldCheck,
+  Truck,
+  X,
+} from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { copy } from '../i18n';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db } from '../lib/firebase';
 import {
   BD_PHONE_REGEX,
   LIMITS,
   formatTaka,
   generateId,
   generateOrderCode,
+  normalizeBdPhone,
   type CartItem,
   type DeliveryZone,
   type Language,
@@ -31,8 +41,17 @@ interface CheckoutModalProps {
   onClose: () => void;
   onChangeZone: (zone: DeliveryZone) => void;
   onSignIn: () => Promise<void>;
-  onOrderSuccess: (orderCode: string) => void;
+  onOrderSuccess: (order: Order) => void;
   onViewOrders: () => void;
+}
+
+function getOrderErrorMessage(err: unknown, fallback: string): string {
+  if (err && typeof err === 'object' && 'code' in err && typeof err.code === 'string') {
+    if (err.code === 'permission-denied') return `${fallback} (permission-denied)`;
+    if (err.code === 'unavailable') return `${fallback} (offline)`;
+    return `${fallback} (${err.code})`;
+  }
+  return fallback;
 }
 
 export function CheckoutModal({
@@ -55,13 +74,13 @@ export function CheckoutModal({
   const [city, setCity] = useState(deliveryZone === 'dhaka' ? 'Dhaka' : '');
   const [shippingAddress, setShippingAddress] = useState('');
   const [customerNote, setCustomerNote] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('bkash');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cod');
   const [senderNumber, setSenderNumber] = useState('');
   const [trxId, setTrxId] = useState('');
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [placedOrderCode, setPlacedOrderCode] = useState<string | null>(null);
+  const [placedOrder, setPlacedOrder] = useState<Order | null>(null);
 
   useEffect(() => {
     if (user?.displayName && !customerName) {
@@ -95,26 +114,41 @@ export function CheckoutModal({
   };
 
   const handleClose = () => {
-    setPlacedOrderCode(null);
+    setPlacedOrder(null);
     setError('');
     onClose();
+  };
+
+  const buildWhatsappHref = (order: Order) => {
+    const waPhone = (settings.supportPhone || settings.bkashNumber || '01610573218').replace(/\D/g, '');
+    const intl = waPhone.startsWith('88') ? waPhone : `88${waPhone}`;
+    const lines = [
+      `Order Code: ${order.orderCode}`,
+      `Name: ${order.customerName}`,
+      `Phone: ${order.customerPhone}`,
+      `Address: ${order.shippingAddress}, ${order.city}`,
+      `Payment: ${order.paymentMethod.toUpperCase()}${order.paymentTrxId ? ` (TrxID: ${order.paymentTrxId})` : ''}`,
+      `Items: ${order.items.map((i) => `${i.title} x${i.quantity}`).join(', ')}`,
+      `Total: ৳${order.totalAmount}`,
+    ];
+    return `https://wa.me/${intl}?text=${encodeURIComponent(lines.join('\n'))}`;
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
-    if (!user) {
-      setError(t.signInToCheckout);
+    if (items.length === 0) {
+      setError(t.cartEmptyTitle);
       return;
     }
 
     const cleanName = customerName.trim().slice(0, LIMITS.nameMax);
-    const cleanPhone = customerPhone.replace(/\s+/g, '').slice(0, LIMITS.phoneMax);
+    const cleanPhone = normalizeBdPhone(customerPhone);
     const cleanCity = city.trim().slice(0, LIMITS.cityMax);
     const cleanAddress = shippingAddress.trim().slice(0, LIMITS.shippingAddressMax);
     const cleanNote = customerNote.trim().slice(0, LIMITS.noteMax);
-    const cleanSender = senderNumber.replace(/\s+/g, '').slice(0, LIMITS.phoneMax);
+    const cleanSender = normalizeBdPhone(senderNumber);
     const cleanTrx = trxId.trim().slice(0, LIMITS.trxIdMax);
 
     if (!cleanName || !cleanCity || cleanAddress.length < 5) {
@@ -144,10 +178,11 @@ export function CheckoutModal({
       ...(i.mediaId ? { mediaId: i.mediaId } : {}),
     }));
 
+    const isVerifiedSignedIn = Boolean(user && user.emailVerified);
     const payload: Record<string, unknown> = {
       id: orderId,
       orderCode,
-      userId: user.uid,
+      userId: isVerifiedSignedIn && user ? user.uid : 'guest',
       customerName: cleanName,
       customerPhone: cleanPhone,
       shippingAddress: cleanAddress,
@@ -164,7 +199,9 @@ export function CheckoutModal({
       updatedAt: serverTimestamp(),
     };
 
-    if (user.email) payload.customerEmail = user.email.slice(0, LIMITS.emailMax);
+    if (isVerifiedSignedIn && user?.email) {
+      payload.customerEmail = user.email.slice(0, LIMITS.emailMax);
+    }
     if (cleanNote) payload.customerNote = cleanNote;
     if (paymentMethod !== 'cod') {
       payload.paymentSenderNumber = cleanSender;
@@ -172,11 +209,35 @@ export function CheckoutModal({
     }
 
     try {
-      await setDoc(doc(db, 'orders', orderId), payload as unknown as Order);
-      setPlacedOrderCode(orderCode);
-      onOrderSuccess(orderCode);
+      await setDoc(doc(db, 'orders', orderId), payload);
+      const localOrder: Order = {
+        id: orderId,
+        orderCode,
+        userId: isVerifiedSignedIn && user ? user.uid : 'guest',
+        customerName: cleanName,
+        customerEmail: isVerifiedSignedIn && user?.email ? user.email : undefined,
+        customerPhone: cleanPhone,
+        shippingAddress: cleanAddress,
+        city: cleanCity,
+        deliveryZone,
+        paymentMethod,
+        paymentSenderNumber: paymentMethod !== 'cod' ? cleanSender : undefined,
+        paymentTrxId: paymentMethod !== 'cod' ? cleanTrx : undefined,
+        paymentVerified: false,
+        items: orderItems,
+        subtotal,
+        deliveryFee,
+        totalAmount,
+        status: 'pending',
+        customerNote: cleanNote || undefined,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      setPlacedOrder(localOrder);
+      onOrderSuccess(localOrder);
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `orders/${orderId}`);
+      console.error('Order submit error:', err);
+      setError(getOrderErrorMessage(err, t.orderFailedMsg));
     } finally {
       setSubmitting(false);
     }
@@ -206,8 +267,8 @@ export function CheckoutModal({
           </button>
         </div>
 
-        {placedOrderCode ? (
-          <div className="p-8 text-center overflow-y-auto">
+        {placedOrder ? (
+          <div className="p-6 sm:p-8 text-center overflow-y-auto">
             <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-[#ECFDF5] text-[#047857] flex items-center justify-center">
               <CheckCircle2 className="w-9 h-9" />
             </div>
@@ -218,10 +279,20 @@ export function CheckoutModal({
             <div className="mt-5 inline-flex items-center gap-3 px-4 py-2.5 rounded-xl bg-[#EEF4FF] border border-[#C7DCFF]">
               <span className="text-xs font-medium text-[#475569]">{t.orderCodeLabel}:</span>
               <span className="text-base font-bold text-[#0B5ED7] font-mono tabular-nums">
-                {placedOrderCode}
+                {placedOrder.orderCode}
               </span>
             </div>
-            <div className="mt-6 flex flex-col sm:flex-row gap-3 justify-center">
+
+            <div className="mt-6 flex flex-col sm:flex-row gap-2.5 justify-center">
+              <a
+                href={buildWhatsappHref(placedOrder)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#16A34A] text-white text-sm font-semibold hover:bg-[#15803D] transition-colors"
+              >
+                <MessageCircle className="w-4 h-4" />
+                {t.orderOnWhatsapp}
+              </a>
               <button
                 type="button"
                 onClick={() => {
@@ -244,12 +315,15 @@ export function CheckoutModal({
         ) : (
           <form onSubmit={handleSubmit} className="overflow-y-auto flex-1 px-5 py-5 space-y-6">
             {!user && (
-              <div className="p-4 rounded-2xl bg-[#EEF4FF] border border-[#C7DCFF] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <p className="text-sm text-[#0F172A] font-medium">{t.signInToCheckout}</p>
+              <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#047857]">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{t.guestOrderBadge}</span>
+                </div>
                 <button
                   type="button"
                   onClick={() => onSignIn()}
-                  className="px-4 py-2 rounded-xl bg-[#0B5ED7] text-white text-xs font-semibold hover:bg-[#094BB0] whitespace-nowrap shrink-0"
+                  className="text-[11px] font-semibold text-[#0B5ED7] hover:underline whitespace-nowrap shrink-0"
                 >
                   {t.signIn}
                 </button>
@@ -305,7 +379,7 @@ export function CheckoutModal({
                   <input
                     type="tel"
                     required
-                    maxLength={LIMITS.phoneMax}
+                    maxLength={18}
                     placeholder="01XXXXXXXXX"
                     value={customerPhone}
                     onChange={(e) => setCustomerPhone(e.target.value)}
@@ -324,7 +398,12 @@ export function CheckoutModal({
                     required
                     maxLength={LIMITS.cityMax}
                     value={city}
-                    onChange={(e) => setCity(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCity(val);
+                      if (val.trim().toLowerCase() === 'dhaka') onChangeZone('dhaka');
+                      else if (val.trim().length > 2) onChangeZone('outside');
+                    }}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8E1EC] text-sm focus:border-[#0B5ED7]"
                   />
                 </div>
@@ -494,7 +573,7 @@ export function CheckoutModal({
                       <input
                         type="tel"
                         required
-                        maxLength={LIMITS.phoneMax}
+                        maxLength={18}
                         placeholder="01XXXXXXXXX"
                         value={senderNumber}
                         onChange={(e) => setSenderNumber(e.target.value)}
@@ -549,7 +628,7 @@ export function CheckoutModal({
 
             <button
               type="submit"
-              disabled={submitting || !user}
+              disabled={submitting}
               className="w-full py-3.5 px-4 rounded-xl bg-[#0B5ED7] text-white text-sm font-semibold hover:bg-[#094BB0] disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.99] transition-all"
             >
               {submitting ? t.placingOrder : `${t.placeOrder} · ${formatTaka(totalAmount)}`}

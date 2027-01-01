@@ -43,6 +43,7 @@ import {
   formatTaka,
   generateId,
   getCategoryLabel,
+  normalizeBdPhone,
   type Language,
   type Order,
   type OrderStatus,
@@ -449,8 +450,8 @@ export function AdminDashboard({
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setSettingsError('');
-    const cleanBkash = bkashNumber.replace(/\s+/g, '');
-    const cleanNagad = nagadNumber.replace(/\s+/g, '');
+    const cleanBkash = normalizeBdPhone(bkashNumber);
+    const cleanNagad = normalizeBdPhone(nagadNumber);
     const feeDhaka = Math.max(0, Math.min(LIMITS.maxDeliveryFee, Number(deliveryDhaka) || 0));
     const feeOutside = Math.max(0, Math.min(LIMITS.maxDeliveryFee, Number(deliveryOutside) || 0));
 

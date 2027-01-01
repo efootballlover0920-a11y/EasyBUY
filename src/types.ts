@@ -40,6 +40,24 @@ export const BD_PHONE_REGEX = /^01[0-9]{9}$/;
 export const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 export const MEDIA_PREFIX = 'media:';
 
+const BENGALI_DIGITS: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+};
+
+export function normalizeBdPhone(raw: string): string {
+  const ascii = raw.replace(/[০-৯]/g, (d) => BENGALI_DIGITS[d] ?? d);
+  return ascii.replace(/\D/g, '').slice(0, LIMITS.phoneMax);
+}
+
 export interface Product {
   id: string;
   title: string;
